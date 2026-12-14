@@ -61,6 +61,22 @@ if [ -n "$VBMETA_BLK" ]; then
     [ -n "$VBMETA_SIZE" ] && resetprop_if_diff ro.boot.vbmeta.size "$VBMETA_SIZE"
 fi
 
+# Pin ro.boot.vbmeta.public_key_digest before zygote forks so Build.VBMETA_PUBLIC_KEY_DIGEST
+# matches the value TEESimulator-RS sets from boot_key.bin after boot_completed.
+if [ -z "$(resetprop ro.boot.vbmeta.public_key_digest 2>/dev/null)" ] && [ -s /data/adb/tricky_store/boot_key.bin ]; then
+    _vbk=$(od -An -tx1 /data/adb/tricky_store/boot_key.bin 2>/dev/null | tr -d ' \t\r\n' | tr 'A-F' 'a-f')
+    case "$_vbk" in
+        *[!0-9a-f]*) : ;;
+        *)
+            if [ "${#_vbk}" -eq 64 ]; then
+                case "$_vbk" in
+                    *[!0]*) resetprop -n ro.boot.vbmeta.public_key_digest "$_vbk" 2>/dev/null ;;
+                esac
+            fi
+            ;;
+    esac
+fi
+
 # Build tags / type — all variants (system, vendor, product, system_ext, etc.)
 for PROP in $(resetprop | grep -oE 'ro.*.build.tags'); do
     resetprop_if_diff $PROP release-keys
