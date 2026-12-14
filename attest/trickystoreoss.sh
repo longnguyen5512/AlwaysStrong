@@ -32,13 +32,14 @@ attest_start() {
     # The loop's pid is one line in alwaysstrong/state (ts_loop=...), not a
     # file of its own; service.sh has sourced as_store.sh before this runs, and
     # without it the guard simply lets the loop start.
-    if command -v st_get >/dev/null 2>&1 &&
-       kill -0 "$(st_get ts_loop)" 2>/dev/null; then
-        return 0
+    if command -v st_get >/dev/null 2>&1; then
+        _lp=$(st_get ts_loop)
+        [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null && return 0
     fi
     ( cd "$MODDIR" || exit 1
       while true; do
-          ./daemon "$MODDIR" || break
+          ./daemon "$MODDIR"
+          [ -d "$MODDIR" ] && [ ! -f "$MODDIR/disable" ] || break
           sleep 2
       done ) &
     command -v st_set >/dev/null 2>&1 && st_set ts_loop "$!"

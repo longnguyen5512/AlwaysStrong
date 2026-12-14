@@ -18,24 +18,24 @@
 #                                   /data/adb/teesim/config.json (bridged for it).
 #
 # Attestation engines:
-#   tee             TEESimulator-RS, Enginex0 (Rust port; leaf-hack works for every app)
+#   tee             TEESimulator-RS, Enginex0 (Rust port; leaf-hack works for every app; -RS suffix)
 #   trickystoreoss  TrickyStoreOSS, beakthoven (open source; classes.dex + libinject.so)
-#   teesim          TEESimulator, JingMatrix (the original; Kotlin daemon + KeyMint
-#                   interceptor; 64-bit only; -TEESIM suffix)
+#   teesim          MeowSimulator, MeowDump (DEFAULT; fork of JingMatrix TEESimulator;
+#                   Kotlin daemon + KeyMint interceptor; 64-bit only; no suffix)
 #
 # Usage:
-#   ./build.sh                              # all lines, TEESimulator-RS engine
+#   ./build.sh                              # all lines, MeowSimulator engine (default)
+#   ./build.sh --engine tee                 # all lines, TEESimulator-RS (-RS)
 #   ./build.sh --variant fork               # only the default (PlayIntegrityFork) line
 #   ./build.sh --variant inject             # only the PlayIntegrityFix inject-s line
 #   ./build.sh --variant nopif              # only the PIF-less Lite line
 #   ./build.sh --engine trickystoreoss      # all lines, TrickyStoreOSS engine (-TSOSS)
-#   ./build.sh --engine teesim              # all lines, TEESimulator/JingMatrix (-TEESIM)
 #   ./build.sh --tee v6.0.0                 # override the TEESimulator-RS release tag
 #   ./build.sh --tee-file PATH              # use a LOCAL TEESimulator-RS zip, skip the download
 #   ./build.sh --tsoss v3.0.0               # override the TrickyStoreOSS release tag
 #   ./build.sh --tsoss-file PATH            # use a LOCAL TrickyStoreOSS zip, skip the download
-#   ./build.sh --teesim canary-63           # override the TEESimulator (JingMatrix) tag
-#   ./build.sh --teesim-file PATH           # use a LOCAL TEESimulator (JingMatrix) zip
+#   ./build.sh --teesim canary-63           # override the MeowSimulator tag
+#   ./build.sh --teesim-file PATH           # use a LOCAL MeowSimulator zip
 #   ./build.sh --pif v16                    # override the PIF tag  (needs --variant)
 #   ./build.sh --pif-file PATH              # use a LOCAL PIF zip   (needs --variant)
 #   ./build.sh --clean                      # wipe build/ first
@@ -47,16 +47,14 @@
 #                                           # versionCode untouched. CI passes
 #                                           # <commits>-<sha>-nightly.
 #
-# Output (-TSOSS = TrickyStoreOSS, -TEESIM = TEESimulator/JingMatrix; plain = RS):
-#   out/AlwaysStrong-<ver>.zip               PlayIntegrityFork          + TEESimulator-RS
-#   out/AlwaysStrong-<ver>-inject.zip        PlayIntegrityFix inject-s  + TEESimulator-RS
-#   out/AlwaysStrong-<ver>-nopif.zip         PIF-less / Lite            + TEESimulator-RS
+# Output (-TSOSS = TrickyStoreOSS, -RS = TEESimulator-RS; plain = MeowSimulator):
+#   out/AlwaysStrong-<ver>.zip               PlayIntegrityFork          + MeowSimulator
+#   out/AlwaysStrong-<ver>-inject.zip        PlayIntegrityFix inject-s  + MeowSimulator
+#   out/AlwaysStrong-<ver>-nopif.zip         PIF-less / Lite            + MeowSimulator
+#   out/AlwaysStrong-<ver>-RS.zip            (inject-RS, nopif-RS likewise) + TEESimulator-RS
 #   out/AlwaysStrong-<ver>-TSOSS.zip         PlayIntegrityFork          + TrickyStoreOSS
 #   out/AlwaysStrong-<ver>-inject-TSOSS.zip  PlayIntegrityFix inject-s  + TrickyStoreOSS
 #   out/AlwaysStrong-<ver>-nopif-TSOSS.zip   PIF-less / Lite            + TrickyStoreOSS
-#   out/AlwaysStrong-<ver>-TEESIM.zip        PlayIntegrityFork          + TEESimulator (JingMatrix)
-#   out/AlwaysStrong-<ver>-inject-TEESIM.zip PlayIntegrityFix inject-s  + TEESimulator (JingMatrix)
-#   out/AlwaysStrong-<ver>-nopif-TEESIM.zip  PIF-less / Lite            + TEESimulator (JingMatrix)
 #
 # CI / nightly builds live as GitHub Actions artifacts, not release assets, so
 # fetch them yourself (e.g. `gh run download -R osm0sis/PlayIntegrityFork -D ci`)
@@ -76,24 +74,33 @@ TEE_ASSET_DEFAULT="TEESimulator-RS-v6.0.1-307-Release.zip"
 # TrickyStoreOSS (beakthoven) — the open-source TrickyStore keystore engine
 # (plain classes.dex + libinject.so, no obfuscated blobs). Only used when
 # --engine trickystoreoss is passed. Pinned here; --tsoss / --tsoss-file override.
+# Upstream has not cut a release since v3.1.0 (172-41383f5, 2026-08-25) but main is
+# 29 commits ahead (keyboxes reload without deleting generated keys, persistence
+# snapshots, descriptor permission checks...). Pinned to the newest module build,
+# CI run 49274838903 (v3.1.0 201-7b16712), a token-free nightly.link artifact.
+# Clear TSOSS_URL_DEFAULT to go back to the GitHub release asset.
 TSOSS_TAG_DEFAULT="v3.1.0"
-TSOSS_ASSET_DEFAULT="Tricky-Store-OSS-v3.1.0-172-41383f5-Release.zip"
+TSOSS_ASSET_DEFAULT="Tricky-Store-OSS-v3.1.0-201-7b16712-Release.zip"
+TSOSS_URL_DEFAULT="https://nightly.link/beakthoven/TrickyStoreOSS/actions/runs/49274838903/Tricky-Store-OSS-v3.1.0-201-7b16712-Release.zip"
 
-# TEESimulator (JingMatrix) — the ORIGINAL TEESimulator: a Kotlin control daemon
-# (app_process) plus a native keymint/keystore interceptor injected into
-# keystore2. It uses its own /data/adb/teesim/config.json layout, so attest/
+# MeowSimulator (MeowDump) — the DEFAULT engine. A fork of JingMatrix's original
+# TEESimulator: a Kotlin control daemon (app_process) plus a native
+# keymint/keystore interceptor injected into keystore2. Same zip layout and the
+# same org.matrix.teesim.App / /data/adb/teesim paths as upstream, so the
+# `teesim` adapter works unchanged. It uses its own /data/adb/teesim/config.json layout, so attest/
 # teesim.sh bridges the AlwaysStrong keybox + target list into it. Only used with
-# --engine teesim. Pinned here; --teesim / --teesim-file override. 64-bit only.
-TEESIM_TAG_DEFAULT="canary-76"
-TEESIM_ASSET_DEFAULT="TEESimulator-v4.0-76-06f9f2e-Release.zip"
+# --engine teesim (now the default). Pinned here; --teesim / --teesim-file override. 64-bit only.
+TEESIM_TAG_DEFAULT="canary-84"
+TEESIM_ASSET_DEFAULT="MeowSimulator-v4.0-84-9faac1d-Release.zip"
 
 TEE_TAG="$TEE_TAG_DEFAULT"
 TEE_ASSET="$TEE_ASSET_DEFAULT"
 TSOSS_TAG="$TSOSS_TAG_DEFAULT"
 TSOSS_ASSET="$TSOSS_ASSET_DEFAULT"
+TSOSS_URL="$TSOSS_URL_DEFAULT"
 TEESIM_TAG="$TEESIM_TAG_DEFAULT"
 TEESIM_ASSET="$TEESIM_ASSET_DEFAULT"
-ENGINE_KIND="tee"          # tee (default) | trickystoreoss | teesim
+ENGINE_KIND="teesim"       # teesim = MeowSimulator (default) | tee = TEESimulator-RS | trickystoreoss
 DO_CLEAN=0
 TEE_FILE=""
 TSOSS_FILE=""
@@ -108,8 +115,8 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --tee)        TEE_TAG="$2"; shift 2 ;;
         --tee-asset)  TEE_ASSET="$2"; shift 2 ;;
-        --tsoss)      TSOSS_TAG="$2"; shift 2 ;;
-        --tsoss-asset) TSOSS_ASSET="$2"; shift 2 ;;
+        --tsoss)      TSOSS_TAG="$2"; TSOSS_URL=""; shift 2 ;;
+        --tsoss-asset) TSOSS_ASSET="$2"; TSOSS_URL=""; shift 2 ;;
         --tsoss-file) TSOSS_FILE="$2"; shift 2 ;;
         --teesim)     TEESIM_TAG="$2"; shift 2 ;;
         --teesim-asset) TEESIM_ASSET="$2"; shift 2 ;;
@@ -183,6 +190,13 @@ die()    { red "ERROR: $*"; exit 1; }
 if [[ "$ENGINE_KIND" == "tee" && -z "$TEE_FILE" ]]; then
     _vendor_tee=$(ls -t "$ROOT"/vendor/TEESimulator-RS-*-Release.zip 2>/dev/null | head -1)
     [[ -n "$_vendor_tee" && -f "$_vendor_tee" ]] && TEE_FILE="$_vendor_tee"
+fi
+
+# TrickyStoreOSS: prefer the zip compiled from upstream main (see vendor/README.md)
+# over the nightly.link fallback pin, unless --tsoss / --tsoss-file is given.
+if [[ "$ENGINE_KIND" == "trickystoreoss" && -z "$TSOSS_FILE" && -n "$TSOSS_URL" ]]; then
+    _vendor_tsoss=$(ls -t "$ROOT"/vendor/Tricky-Store-OSS-*-Release.zip 2>/dev/null | head -1)
+    [[ -n "$_vendor_tsoss" && -f "$_vendor_tsoss" ]] && TSOSS_FILE="$_vendor_tsoss"
 fi
 
 # ---------- Tool checks ----------
@@ -299,7 +313,7 @@ trickystoreoss)
         green "    local TrickyStoreOSS zip: $TSOSS_FILE"
     elif [[ ! -f "$tsoss_zip" ]]; then
         bold "==> Downloading TrickyStoreOSS $TSOSS_TAG"
-        $FETCH "$tsoss_zip" "https://github.com/beakthoven/TrickyStoreOSS/releases/download/$TSOSS_TAG/$TSOSS_ASSET" \
+        $FETCH "$tsoss_zip" "${TSOSS_URL:-https://github.com/beakthoven/TrickyStoreOSS/releases/download/$TSOSS_TAG/$TSOSS_ASSET}" \
             || die "TrickyStoreOSS download failed"
     else
         green "    cached: $TSOSS_ASSET"
@@ -311,11 +325,11 @@ teesim)
     if [[ -n "$TEESIM_FILE" ]]; then
         [[ -f "$TEESIM_FILE" ]] || die "--teesim-file not found: $TEESIM_FILE"
         teesim_zip="$TEESIM_FILE"
-        green "    local TEESimulator (JingMatrix) zip: $TEESIM_FILE"
+        green "    local MeowSimulator zip: $TEESIM_FILE"
     elif [[ ! -f "$teesim_zip" ]]; then
-        bold "==> Downloading TEESimulator (JingMatrix) $TEESIM_TAG"
-        $FETCH "$teesim_zip" "https://github.com/JingMatrix/TEESimulator/releases/download/$TEESIM_TAG/$TEESIM_ASSET" \
-            || die "TEESimulator (JingMatrix) download failed"
+        bold "==> Downloading MeowSimulator $TEESIM_TAG"
+        $FETCH "$teesim_zip" "https://github.com/MeowDump/MeowSimulator/releases/download/$TEESIM_TAG/$TEESIM_ASSET" \
+            || die "MeowSimulator download failed"
     else
         green "    cached: $TEESIM_ASSET"
     fi
@@ -749,7 +763,7 @@ DAEMON
 
     [[ -f "$TSOSS_EXTRACT/keybox.xml" ]] && cp "$TSOSS_EXTRACT/keybox.xml" "$STAGE/keybox.xml"
 else
-    # TEESimulator (JingMatrix): the original TEESimulator. Ships its Kotlin
+    # MeowSimulator: the original TEESimulator. Ships its Kotlin
     # daemon dex + a native keymint/keystore interceptor per 64-bit ABI. We stage
     # the whole payload under teesim/ (so its classes.dex never collides with
     # PIF's) and attest/teesim.sh app_process-launches it and bridges the config.
@@ -758,7 +772,7 @@ else
     mkdir -p "$TEESIM_EXTRACT"
     unzip -qq -o "$teesim_zip" -d "$TEESIM_EXTRACT"
 
-    [[ -f "$TEESIM_EXTRACT/classes.dex" ]] || die "TEESimulator (JingMatrix) ZIP missing classes.dex — upstream layout changed"
+    [[ -f "$TEESIM_EXTRACT/classes.dex" ]] || die "MeowSimulator ZIP missing classes.dex — upstream layout changed"
     mkdir -p "$STAGE/teesim"
     cp "$TEESIM_EXTRACT/classes.dex" "$STAGE/teesim/classes.dex"
     [[ -f "$TEESIM_EXTRACT/config.default.json" ]] \
@@ -778,9 +792,9 @@ else
             _teesim_abis=$((_teesim_abis+1))
         fi
     done
-    [[ "$_teesim_abis" -gt 0 ]] || die "TEESimulator (JingMatrix) ZIP has none of: $TEESIM_ABIS — upstream layout changed"
+    [[ "$_teesim_abis" -gt 0 ]] || die "MeowSimulator ZIP has none of: $TEESIM_ABIS — upstream layout changed"
     [[ -f "$STAGE/teesim/arm64-v8a/inject" ]] \
-        || die "TEESimulator (JingMatrix) ZIP missing arm64-v8a/inject — upstream layout changed"
+        || die "MeowSimulator ZIP missing arm64-v8a/inject — upstream layout changed"
 
     # Merge its keystore sepolicy rules into ours (same as TrickyStoreOSS).
     if [[ -f "$TEESIM_EXTRACT/sepolicy.rule" ]]; then
@@ -788,7 +802,7 @@ else
             [[ -z "$rule" ]] && continue
             grep -qxF "$rule" "$STAGE/sepolicy.rule" 2>/dev/null || echo "$rule" >> "$STAGE/sepolicy.rule"
         done < "$TEESIM_EXTRACT/sepolicy.rule"
-        green "    merged TEESimulator (JingMatrix) sepolicy rules"
+        green "    merged MeowSimulator sepolicy rules"
     fi
 fi
 
@@ -1072,7 +1086,7 @@ done
 # ---------- Generate ZIP ----------
   local VERSION OUT_ZIP ATTEST_SUFFIX=""
   [[ "$ENGINE_KIND" == "trickystoreoss" ]] && ATTEST_SUFFIX="-TSOSS"
-  [[ "$ENGINE_KIND" == "teesim" ]]         && ATTEST_SUFFIX="-TEESIM"
+  [[ "$ENGINE_KIND" == "tee" ]]            && ATTEST_SUFFIX="-RS"
   VERSION=$(grep '^version=' "$STAGE/module.prop" | cut -d= -f2)
   # `v1.0.4 (411-06f040e-nightly)` names the zip
   # AlwaysStrong-v1.0.4-411-06f040e-nightly.zip, the way upstream names theirs

@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# Attestation-engine adapter — TEESimulator (JingMatrix, --engine teesim).
+# Attestation-engine adapter — MeowSimulator (MeowDump fork of JingMatrix TEESimulator, default engine / --engine teesim).
 #
 # The ORIGINAL TEESimulator: a Kotlin control daemon (launched via app_process)
 # plus a native KeyMint/keystore interceptor injected into keystore2. Unlike
@@ -20,7 +20,7 @@
 # build_target_txt.sh source it for attest_notify (with $MODPATH in scope).
 
 ATTEST=teesim
-ATTEST_NAME="TEESimulator (JingMatrix)"
+ATTEST_NAME="MeowSimulator"
 TEESIM_DATA=/data/adb/teesim
 
 # keystore2 injection happens at the service stage, before sys.boot_completed —
@@ -187,20 +187,22 @@ teesim_gen_config() {
     fi
 
     # Write overrides.json: force Verified(0) + locked, and supply the non-zero
-    # key/hash. deviceLocked / verifiedBootState are the daemon's own forced fields
-    # (it ignores them here if it force-sets them already); the key and hash are the
-    # editable override it exists for. Written atomically so the daemon's data-dir
-    # watcher re-merges and re-pushes cleanly.
+    # boot key. MeowSimulator ignores verifiedBootHash in overrides.json (it
+    # reads per-profile verifiedBootHash from config.json instead), so write
+    # verifiedBootHash into profiles.default below.
     mkdir -p "$TEESIM_DATA" 2>/dev/null
     {
         printf '{\n'
         printf '  "deviceLocked": true,\n'
         printf '  "verifiedBootState": 0'
         [ -n "$_vbk" ] && printf ',\n  "verifiedBootKey": "%s"' "$_vbk"
-        [ -n "$_vbh" ] && printf ',\n  "verifiedBootHash": "%s"' "$_vbh"
         printf '\n}\n'
     } > "$_ov.tmp" 2>/dev/null && mv -f "$_ov.tmp" "$_ov" 2>/dev/null
     chmod 0600 "$_ov" 2>/dev/null
+
+    _vbh_json=""
+    [ -n "$_vbh" ] && _vbh_json="      \"verifiedBootHash\": \"$_vbh\",
+"
 
     # mode=generation: mint the whole key in software under the keybox. "patch"
     # keeps the real hardware key and only re-signs its attestation — fewer
@@ -218,7 +220,7 @@ teesim_gen_config() {
       "mode": "generation",
       "patchLevel": { "system": "$_psys", "vendor": "$_pven", "boot": "$_pboot" },
       "osVersion": "harvested",
-      "brand": "$_brand",
+${_vbh_json}      "brand": "$_brand",
       "device": "$_device",
       "product": "$_product",
       "manufacturer": "$_manu",
@@ -241,8 +243,8 @@ attest_install() {
     # 64-bit only — the interceptor is injected into the 64-bit keystore2.
     case "$ARCH" in
         arm64|x64) : ;;
-        *) ui_print "⚠️ TEESimulator (JingMatrix) is 64-bit only — $ARCH can't run it"
-           ui_print "⚠️ use a -tee or -TSOSS build on this device"
+        *) ui_print "⚠️ MeowSimulator is 64-bit only — $ARCH can't run it"
+           ui_print "⚠️ use a -RS or -TSOSS build on this device"
            return 0 ;;
     esac
     # Stage the whole teesim/ payload from the flashed zip.
@@ -255,8 +257,8 @@ attest_install() {
 
     # The release zip ships arm64-v8a only. On x86_64 there is no payload to run.
     if [ ! -f "$MODPATH/teesim/$ABI_DIR/inject" ]; then
-        ui_print "⚠️ no TEESimulator (JingMatrix) payload for $ABI_DIR"
-        ui_print "⚠️ this build is arm64-v8a only — use a -tee or -TSOSS build here"
+        ui_print "⚠️ no MeowSimulator payload for $ABI_DIR"
+        ui_print "⚠️ this build is arm64-v8a only — use a -RS or -TSOSS build here"
         return 0
     fi
 
@@ -266,7 +268,7 @@ attest_install() {
     mkdir -p "$TEESIM_DATA"
     ln -sf /data/adb/tricky_store/keybox.xml "$TEESIM_DATA/keybox.xml" 2>/dev/null
     teesim_gen_config
-    ui_print "TEESimulator (JingMatrix) installed ($ABI_DIR)"
+    ui_print "MeowSimulator installed ($ABI_DIR)"
 }
 
 # app_process control daemon, respawned if it exits. Idempotent via a loop-pid
@@ -277,9 +279,9 @@ attest_start() {
     # The loop's pid is one line in alwaysstrong/state (teesim_loop=...), not a
     # file of its own; service.sh has sourced as_store.sh before this runs, and
     # without it the guard simply lets the loop start.
-    if command -v st_get >/dev/null 2>&1 &&
-       kill -0 "$(st_get teesim_loop)" 2>/dev/null; then
-        return 0
+    if command -v st_get >/dev/null 2>&1; then
+        _lp=$(st_get teesim_loop)
+        [ -n "$_lp" ] && kill -0 "$_lp" 2>/dev/null && return 0
     fi
     teesim_gen_config
     _home="$MODDIR/teesim"

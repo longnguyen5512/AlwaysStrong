@@ -90,3 +90,13 @@ Applied on top of `TEESimulator-RS-v6.1.0-321-Release.zip` (`classes.dex` update
 - **PR #81** (`teesimulator-rs-strongbox-concurrency.patch`): raise `STRONGBOX_MAX_CONCURRENT_OPS` from `4` to `32`.
 
 **Not flash-tested on a STRONG-capable device.** Build + source review only.
+
+## Tricky-Store-OSS-v3.1.0-199-dda5277-Release.zip
+
+TrickyStoreOSS built from source: upstream `beakthoven/TrickyStoreOSS` `main` at
+`dda5277` (2026-10-13, 29 commits past release v3.1.0), unpatched. `build.sh
+--engine trickystoreoss` uses it automatically (unless `--tsoss`/`--tsoss-file`).
+Upstream publishes no artifact for pushes to main, so it is compiled locally:
+JDK 25, Android NDK 29.0.14206865, CMake >= 3.28 (+ Ninja), then
+`./gradlew assembleRelease` -> `out/Tricky-Store-OSS-*-Release.zip`. TrickyStoreOSS
+is GPL-3.0; the corresponding source is that upstream commit.
