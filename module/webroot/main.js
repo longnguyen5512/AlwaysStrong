@@ -62,7 +62,7 @@
   document.addEventListener("visibilitychange",function(){ if(document.hidden) flushNow(); });
   window.addEventListener("pagehide",flushNow);
 
-  var DEFAULTS={auto_fp:"1",auto_keybox:"1",status_indicator:"1",status_notify:"0",rom_spoof_block:"1",
+  var DEFAULTS={auto_fp:"1",auto_keybox:"1",keybox_source:"auto",status_indicator:"1",status_notify:"0",rom_spoof_block:"1",
     spoof_patch_props:"0",custom_keybox:"0",custom_pif:"0",interval_sec:"3600",hide_rom_markers:"0",auto_target:"1"};
   function conf(S,k){ return (S[k]!==undefined&&S[k]!=="")?S[k]:DEFAULTS[k]; }
 
@@ -104,8 +104,15 @@
       +'echo "$O" | grep -o \'"filename"[^,]*\' | head -1';
     return ksuExec(cmd).then(function(r){ var m=(r.stdout||"").match(/"([^"]+)\.xml"/); return m?m[1]:""; });
   }
+  function activeKeyboxLabel(S){
+    var kbn=(S&&S.keybox_name?String(S.keybox_name):"").replace(/\.xml$/i,"");
+    if(S&&conf(S,"custom_keybox")==="1") return (kbn||"keybox")+" · Custom";
+    if(/^(specter-|megatron)/i.test(kbn)) return kbn;
+    return metaKeyName||kbn||"keybox";
+  }
   function applyMetaName(){
     if(!metaKeyName) return;
+    if(__lastS&&(conf(__lastS,"custom_keybox")==="1"||/^(specter-|megatron)/i.test(__lastS.keybox_name||""))) return;
     var kbEl=q(".statusbar .lab small"); if(kbEl) kbEl.textContent=metaKeyName;
     var kbRowS=q('[data-k="keybox auto check"] .s'); if(kbRowS) kbRowS.textContent=tr("kb_auto","Auto check")+" · "+metaKeyName;
   }
@@ -151,8 +158,9 @@
       var _tail=_engL?(_attL+" + "+_engL):_attL;
       footEl.textContent="AlwaysStrong"+(_ver?(" "+_ver):"")+" · "+_tail;
     }
-    var kbn=S.keybox_name||"";
-    var kbEl=q(".statusbar .lab small"); if(kbEl && metaKeyName) kbEl.textContent=metaKeyName; var kbRowS=q('[data-k="keybox auto check"] .s'); if(kbRowS) kbRowS.textContent=tr("kb_auto","Auto check")+" · "+(metaKeyName||kbn||"keybox.xml");
+    var kbLbl=activeKeyboxLabel(S);
+    var kbEl=q(".statusbar .lab small"); if(kbEl) kbEl.textContent=kbLbl;
+    var kbRowS=q('[data-k="keybox auto check"] .s'); if(kbRowS) kbRowS.textContent=tr("kb_auto","Auto check")+" · "+kbLbl;
     // Automatic
     var pifCustom=conf(S,"custom_pif")==="1";
     setToggle("fingerprint pixel refresh", !pifCustom && conf(S,"auto_fp")==="1");
@@ -160,6 +168,9 @@
     setToggle("status indicator prefix", conf(S,"status_indicator")==="1");
     setToggle("status notification", conf(S,"status_notify")==="1");
     // Keybox
+    var KB_SRC_NAMES={auto:"Auto",specter:"Specter",megatron:"Megatron",evoker:"Evoker"};
+    var kbSrc=conf(S,"keybox_source"); if(!KB_SRC_NAMES[kbSrc]) kbSrc="auto";
+    var kbSrcVal=document.getElementById("kbSrcVal"); if(kbSrcVal) kbSrcVal.textContent=KB_SRC_NAMES[kbSrc];
     var ckSw=document.getElementById("ckSw"); if(ckSw){ ckSw.checked=conf(S,"custom_keybox")==="1"; var cp=document.getElementById("ckPick"); if(cp) cp.classList.toggle("reveal",ckSw.checked); }
     // keybox file row label
     var ckn=q('#ckPick .txt .h'), cks=q('#ckPick .txt .s');
@@ -597,6 +608,142 @@
   });
   [appsModal,patchModal].forEach(function(md){ if(md) md.addEventListener("click",function(e){ if(e.target===md){ if(menu) menu.hidden=true; closeM(md); } }); });
 
+  // ---- keybox source picker ----
+  var KB_SRC_LBL={auto:"Auto",specter:"Specter",megatron:"Megatron",evoker:"Evoker"};
+  var kbSrcModal=document.getElementById("kbSrcModal"),kbSrcRow=document.getElementById("kbSrcRow");
+  function paintKbSrcPills(src){
+    qa("#kbSrcPills .pill").forEach(function(b){ b.classList.toggle("solid",b.dataset.src===src); });
+  }
+  if(kbSrcRow&&kbSrcModal){
+    kbSrcRow.addEventListener("click",function(){
+      var cur=(document.getElementById("kbSrcVal").textContent||"Auto").toLowerCase();
+      if(!KB_SRC_LBL[cur]) cur="auto";
+      paintKbSrcPills(cur);
+      openM(kbSrcModal);
+    });
+    document.getElementById("kbSrcClose").addEventListener("click",function(){ closeM(kbSrcModal); });
+    document.getElementById("kbSrcDone").addEventListener("click",function(){ closeM(kbSrcModal); });
+    kbSrcModal.addEventListener("click",function(e){ if(e.target===kbSrcModal) closeM(kbSrcModal); });
+    qa("#kbSrcPills .pill").forEach(function(b){
+      b.addEventListener("click",function(){
+        var v=b.dataset.src; if(!KB_SRC_LBL[v]) return;
+        paintKbSrcPills(v);
+        var valEl=document.getElementById("kbSrcVal"); if(valEl) valEl.textContent=KB_SRC_LBL[v];
+        setting("keybox_source",v); flushNow();
+        toast("Keybox source: "+KB_SRC_LBL[v],2000);
+      });
+    });
+    document.getElementById("kbSrcFetch").addEventListener("click",function(){
+      flushNow();
+      toast("Fetching keybox…",2500);
+      ksuExec("sh "+shq(MOD+"/keybox_fetch.sh")+" 2>&1; rc=$?; sh "+shq(MOD+"/status_fetch.sh")+" manual >/dev/null 2>&1; exit $rc").then(function(r){
+        var out=(r.stdout||"").trim().split("\n").pop()||"";
+        if(r.errno===0) toast(out||"Keybox updated",2600);
+        else if(r.errno===2) toast("Keybox already up to date",2400);
+        else toast(out||"Keybox fetch failed",3000);
+        readAll(true).then(function(S){ __lastS=S; saveCache(S); try{ paint(S); }catch(e){} });
+        refreshStatus();
+      });
+    });
+  }
+
+  // ---- keybox validator (L1 XML/CRL + L2 live AndroidKeyStore attestation) + quick-launchers ----
+  function escHtml(s){ return String(s||"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+  function kvRow(k,v,ok){
+    var c=(ok===true)?"color:var(--good)":(ok===false?"color:var(--danger)":"");
+    return '<div class="srow" style="padding:9px 0"><span style="color:var(--sub)">'+escHtml(k)+'</span><span style="margin-left:auto;text-align:right;font-weight:600;max-width:62%;word-break:break-all;'+c+'">'+escHtml(v)+'</span></div>';
+  }
+  function launchPiChecker(){
+    toast("Launching Play Integrity Checker…",2000);
+    ksuExec('am start -n gr.nikolasspyr.integritycheck/.MainActivity >/dev/null 2>&1 || am start -a android.intent.action.VIEW -d "https://github.com/1nikolas/play-integrity-checker-app/releases" >/dev/null 2>&1');
+  }
+  function launchPlayStoreCheck(){
+    toast("Open Play Store → Settings → General → Developer options → Check integrity",3500);
+    ksuExec('am start -n com.android.vending/com.google.android.finsky.settings.SettingsActivity >/dev/null 2>&1 || monkey -p com.android.vending -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1');
+  }
+  var piCheckRow=document.getElementById("piCheckRow"), psCheckRow=document.getElementById("psCheckRow");
+  if(piCheckRow) piCheckRow.addEventListener("click",launchPiChecker);
+  if(psCheckRow) psCheckRow.addEventListener("click",launchPlayStoreCheck);
+
+  var kbValModal=document.getElementById("kbValModal"), kbValRow=document.getElementById("kbValRow");
+  function renderKbVal(kv, errMsg){
+    var titleEl=document.getElementById("kbValTitle"), subEl=document.getElementById("kbValSub"),
+        chkEl=document.getElementById("kbValChecks"), bodyEl=document.getElementById("kbValBody"),
+        badgeEl=document.getElementById("kbValBadge");
+    if(!kv){
+      if(titleEl) titleEl.textContent="Validation failed";
+      if(subEl) subEl.textContent=errMsg||"Unable to run kbcheck.dex";
+      if(bodyEl) bodyEl.innerHTML=kvRow("Error",errMsg||"unknown",false);
+      return;
+    }
+    var verd=kv.VERDICT_EMOJI||"🟢🔴🔴";
+    var reason=kv.VERDICT_REASON||"";
+    var emos=Array.from(verd).filter(function(c){ return c==="🟢"||c==="🔴"||c==="🟡"; });
+    if(chkEl&&emos.length){
+      chkEl.innerHTML=emos.map(function(ch){ var p=ch==="🟢";
+        return '<svg class="vico '+(p?"pass":"fail")+'" viewBox="0 0 48 48" fill="currentColor" aria-hidden="true">'+(p?CHK:CROSS)+'</svg>'; }).join("");
+    }
+    var nGreen=emos.filter(function(c){ return c==="🟢"; }).length;
+    var lvTxt=(nGreen>=3)?"STRONG (Estimated)":(nGreen===2?"DEVICE only":"BASIC / REVOKED");
+    if(titleEl) titleEl.textContent=lvTxt;
+    if(subEl) subEl.textContent=(kv.KEYBOX_NAME||"keybox.xml")+(reason&&reason!=="OK"?" · "+reason:"")+(kv.CHECKED_AT?" · "+kv.CHECKED_AT:"");
+    if(badgeEl) badgeEl.textContent=(nGreen>=3)?"Valid":(nGreen===2?"Warn":"Invalid");
+
+    var html="";
+    html+='<div style="font-size:11.5px;font-weight:700;color:var(--accent);padding:10px 0 4px">Level 1 · XML &amp; Google CRL</div>';
+    html+=kvRow("Keybox XML",kv.XML_OK==="1"?("OK ("+(kv.CERT_COUNT||"0")+" certs, "+(kv.ALGOS||"-")+")"):"Invalid",kv.XML_OK==="1");
+    html+=kvRow("Signature Chain",kv.SIG_OK==="1"?"Valid":"Broken",kv.SIG_OK==="1");
+    html+=kvRow("Google CRL",kv.CRL_STATUS||"UNKNOWN",kv.CRL_STATUS==="VALID"?true:(kv.CRL_STATUS==="UNKNOWN"?null:false));
+    html+=kvRow("Expiry (Leaf)",(kv.EXPIRY_OK==="1"?"Valid":"Expired")+(kv.LEAF_NOT_AFTER?" ("+kv.LEAF_NOT_AFTER+")":""),kv.EXPIRY_OK==="1");
+    if(kv.LEAF_SERIAL) html+=kvRow("Leaf Serial",kv.LEAF_SERIAL,null);
+    if(kv.ROOT_CN) html+=kvRow("Root CA",kv.ROOT_CN,null);
+
+    html+='<div style="font-size:11.5px;font-weight:700;color:var(--accent);padding:12px 0 4px">Level 2 · Live KeyStore Attestation</div>';
+    if(kv.ATTEST_OK==="1"){
+      html+=kvRow("Security Level",(kv.SEC_LEVEL||"?")+(kv.PROBE_PKG?" ("+kv.PROBE_PKG+")":""),kv.SEC_LEVEL==="TEE"||kv.SEC_LEVEL==="StrongBox");
+      html+=kvRow("Bootloader / VBState",(kv.DEVICE_LOCKED==="true"?"Locked":"Unlocked")+" · "+(kv.VB_STATE||"?"),kv.DEVICE_LOCKED==="true"&&kv.VB_STATE==="Verified");
+      html+=kvRow("VerifiedBootHash",kv.VB_HASH_MATCH==="1"?"Matches vbmeta":"Mismatch",kv.VB_HASH_MATCH==="1");
+      html+=kvRow("Attested CRL",kv.ATTEST_CRL_STATUS||"UNKNOWN",kv.ATTEST_CRL_STATUS==="VALID"?true:(kv.ATTEST_CRL_STATUS==="UNKNOWN"?null:false));
+      if(kv.ATTEST_CHAIN_LEN) html+=kvRow("Attested Chain",kv.ATTEST_CHAIN_LEN+" certs · "+(kv.ATTEST_ROOT_CN||""),kv.ATTEST_EXPIRY_OK==="1");
+    }else{
+      html+=kvRow("Attestation Probe","Failed: "+(kv.ATTEST_ERR||"unavailable"),false);
+    }
+    if(bodyEl) bodyEl.innerHTML=html;
+  }
+  function runKbValidation(fresh){
+    var titleEl=document.getElementById("kbValTitle"), subEl=document.getElementById("kbValSub"),
+        bodyEl=document.getElementById("kbValBody"), btn=document.getElementById("kbValRun");
+    if(titleEl) titleEl.textContent="Validating keybox…";
+    if(subEl) subEl.textContent="Running L1 CRL + L2 KeyStore attestation";
+    if(bodyEl) bodyEl.innerHTML=kvRow("Status","Running…",null);
+    if(btn) btn.disabled=true;
+    var cmd="sh "+shq(MOD+"/keybox_validate.sh")+" full"+(fresh?" --fresh":"");
+    ksuExec(cmd).then(function(r){
+      if(btn) btn.disabled=false;
+      var raw=(r.stdout||"").trim();
+      var kv={};
+      raw.split("\n").forEach(function(line){
+        var eq=line.indexOf("=");
+        if(eq>0) kv[line.slice(0,eq).trim()]=line.slice(eq+1).trim();
+      });
+      if(!Object.keys(kv).length){ renderKbVal(null,(r.stderr||"No output").trim()); return; }
+      renderKbVal(kv);
+      if(fresh){
+        ksuExec("sh "+shq(MOD+"/status_fetch.sh")+" manual >/dev/null 2>&1").then(function(){ refreshStatus(); });
+      }
+    });
+  }
+  if(kbValRow&&kbValModal){
+    var openValidator=function(){ openM(kbValModal); runKbValidation(true); };
+    kbValRow.addEventListener("click",openValidator);
+    var sbEl=q(".statusbar"); if(sbEl){ sbEl.classList.add("tap"); sbEl.addEventListener("click",openValidator); }
+    document.getElementById("kbValClose").addEventListener("click",function(){ closeM(kbValModal); });
+    document.getElementById("kbValDone").addEventListener("click",function(){ closeM(kbValModal); });
+    kbValModal.addEventListener("click",function(e){ if(e.target===kbValModal) closeM(kbValModal); });
+    document.getElementById("kbValRun").addEventListener("click",function(){ runKbValidation(true); });
+    document.getElementById("kbValPiBtn").addEventListener("click",launchPiChecker);
+  }
+
   // ---- check interval editor ----
   var ivModal=document.getElementById("ivModal"),ivInput=document.getElementById("ivInput");
   var ivRow=dkRow("check every interval"); if(ivRow) ivRow.addEventListener("click",function(){ if(ivInput) ivInput.value=curInterval; openM(ivModal); });
@@ -825,6 +972,9 @@
     if(S.eng==="none"){ var g=document.getElementById("spoofGrp"); if(g) g.hidden=true; }
     else adaptSpoofFlags(SPOOF_DIALECT);
     try{ paint(S); }catch(e){}
+    if(conf(S,"custom_keybox")!=="1" && !/^(specter-|megatron)/i.test(S.keybox_name||"")){
+      fetchMetaName().then(function(n){ if(n){ metaKeyName=n; applyMetaName(); } });
+    }
     if(S.fm_path) fmSaved=S.fm_path;
     if(S.eng==="none"){
       // Lite: show the spoof flags of whichever PIF the user installed, synced live
@@ -835,5 +985,4 @@
       });
     }
   });
-  fetchMetaName().then(function(n){ if(n){ metaKeyName=n; applyMetaName(); } });
 })();

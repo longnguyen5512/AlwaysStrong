@@ -11,6 +11,8 @@
 # Idempotent: only rewrites module.prop if the prefix actually changed.
 
 URL="${STATUS_URL:-http://evoker.qzz.io/status}"
+SPECTER_CATALOG_URL="https://rawbin.dpejoh.com/catalog"
+CRL_URL="https://android.googleapis.com/attestation/status"
 MODPATH="${MODPATH:-/data/adb/modules/tricky_store}"
 PROP="$MODPATH/module.prop"
 BASE_FILE="$MODPATH/description.txt"
@@ -90,26 +92,120 @@ fi
 bounded() { _bs="$1"; shift; if [ -n "$TO" ]; then $TO "$_bs" "$@"; else "$@"; fi; }
 
 # No single downloader is reliable across devices (asfetch fails to connect on
-# some, busybox wget stalls on the mirror CDN on others) — try each in turn and
-# take the first non-empty body.
-get_status() {
+# some, busybox wget stalls on CDNs on others) — try each in turn and take the
+# first non-empty body.
+fetch_url() {
+    _fu="$1"
     if [ -n "$SF_ABI" ] && [ -x "$ASFETCH" ]; then
-        _b=$(bounded "$CAP" "$ASFETCH" -T "$TIMEOUT" "$URL" 2>/dev/null | tr -d '\r\n' | head -c 64)
-        [ -n "$_b" ] && { echo "$_b"; return 0; }
+        _b=$(bounded "$CAP" "$ASFETCH" -T "$TIMEOUT" "$_fu" 2>/dev/null)
+        [ -n "$_b" ] && { printf '%s' "$_b"; return 0; }
     fi
     if [ -n "$BB" ]; then
-        _b=$(bounded "$CAP" "$BB" wget -q -T "$TIMEOUT" -O - "$URL" 2>/dev/null | tr -d '\r\n' | head -c 64)
-        [ -n "$_b" ] && { echo "$_b"; return 0; }
+        _b=$(bounded "$CAP" "$BB" wget -q -T "$TIMEOUT" -O - "$_fu" 2>/dev/null)
+        [ -n "$_b" ] && { printf '%s' "$_b"; return 0; }
     fi
     if command -v curl >/dev/null 2>&1; then
-        _b=$(bounded "$CAP" curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time "$TIMEOUT" --max-time 40 "$URL" 2>/dev/null | tr -d '\r\n' | head -c 64)
-        [ -n "$_b" ] && { echo "$_b"; return 0; }
+        _b=$(bounded "$CAP" curl -fsSL --connect-timeout 15 --speed-limit 1 --speed-time "$TIMEOUT" --max-time 40 "$_fu" 2>/dev/null)
+        [ -n "$_b" ] && { printf '%s' "$_b"; return 0; }
     fi
     if command -v wget >/dev/null 2>&1; then
-        _b=$(bounded "$CAP" wget -q -T "$TIMEOUT" -O - "$URL" 2>/dev/null | tr -d '\r\n' | head -c 64)
-        [ -n "$_b" ] && { echo "$_b"; return 0; }
+        _b=$(bounded "$CAP" wget -q -T "$TIMEOUT" -O - "$_fu" 2>/dev/null)
+        [ -n "$_b" ] && { printf '%s' "$_b"; return 0; }
     fi
     return 1
+}
+
+check_local_keybox() {
+    _kb="$CONFIG_DIR/keybox.xml"
+    if [ ! -s "$_kb" ] || ! grep -q "<Keybox" "$_kb" 2>/dev/null; then
+        echo "🟢🔴🔴"; return 0
+    fi
+    if grep -q 'DeviceID="sw"' "$_kb" 2>/dev/null; then
+        echo "🟢🔴🔴"; return 0
+    fi
+    if [ -f "$SELF_DIR/keybox_validate.sh" ] && [ -f "$SELF_DIR/kbcheck.dex" ]; then
+        _flag=""
+        [ "$MODE" = "manual" ] && _flag="--fresh"
+        _vout=$(MODPATH="$MODPATH" sh "$SELF_DIR/keybox_validate.sh" full $_flag 2>/dev/null)
+        _verdict=$(printf '%s\n' "$_vout" | sed -n 's/^VERDICT_EMOJI=//p' | head -1)
+        case "$_verdict" in *🟢*|*🔴*|*🟡*|*🟠*) echo "$_verdict"; return 0 ;; esac
+    fi
+    if command -v openssl >/dev/null 2>&1; then
+        _serial=$(awk '
+            /-----BEGIN CERTIFICATE-----/ { cap=1; next }
+            cap { print }
+            /-----END CERTIFICATE-----/ { if (cap) exit }
+        ' "$_kb" 2>/dev/null | {
+            echo "-----BEGIN CERTIFICATE-----"
+            cat
+            echo "-----END CERTIFICATE-----"
+        } | openssl x509 -noout -serial 2>/dev/null | sed 's/^serial=//' | tr 'A-F' 'a-f' | sed 's/^0*//')
+        if [ -n "$_serial" ]; then
+            _crl=$(fetch_url "$CRL_URL" 2>/dev/null)
+            if [ -n "$_crl" ]; then
+                if printf '%s' "$_crl" | tr -d ' \n\r' | grep -iqE "\"0*${_serial}\":\{[^}]*(REVOKED|SUSPENDED)"; then
+                    echo "🟢🔴🔴"; return 0
+                fi
+                echo "🟢🟢🟢"; return 0
+            fi
+        fi
+    fi
+    if grep -Eq "BEGIN (EC |RSA )?PRIVATE KEY" "$_kb" 2>/dev/null && grep -q "BEGIN CERTIFICATE" "$_kb" 2>/dev/null; then
+        echo "🟢🟢🟢"; return 0
+    fi
+    echo "🟢🔴🔴"
+}
+
+verify_xml_against_crl() {
+    [ -f "$SELF_DIR/keybox_validate.sh" ] && [ -f "$SELF_DIR/kbcheck.dex" ] || return 0
+    _flag=""
+    [ "$MODE" = "manual" ] && _flag="--fresh"
+    MODPATH="$MODPATH" sh "$SELF_DIR/keybox_validate.sh" xml "$CONFIG_DIR/keybox.xml" $_flag >/dev/null 2>&1
+    [ $? -eq 2 ] && return 1
+    return 0
+}
+
+get_status() {
+    _kb_name=$(command -v st_get >/dev/null 2>&1 && st_get keybox_name 2>/dev/null)
+    _kb_src=$(command -v as_get >/dev/null 2>&1 && as_get keybox_source auto 2>/dev/null)
+    _is_custom=0
+    command -v as_on >/dev/null 2>&1 && as_on custom_keybox && _is_custom=1
+
+    # Explicit STATUS_URL env override or Evoker source
+    if [ -n "${STATUS_URL:-}" ] || { [ "$_is_custom" -eq 0 ] && { [ "$_kb_name" = "evoker.xml" ] || [ "$_kb_src" = "evoker" ]; }; }; then
+        _b=$(fetch_url "$URL" | tr -d '\r\n' | head -c 64)
+        case "$_b" in *🟢*|*🔴*|*🟡*|*🟠*)
+            verify_xml_against_crl || { echo "🟢🔴🔴"; return 0; }
+            echo "$_b"; return 0
+        ;; esac
+    fi
+
+    # Specter source (rawbin.dpejoh.com/catalog)
+    if [ "$_is_custom" -eq 0 ] && { [ "${_kb_name#specter-}" != "$_kb_name" ] || [ "$_kb_src" = "specter" ]; }; then
+        _cat=$(fetch_url "$SPECTER_CATALOG_URL")
+        if [ -n "$_cat" ]; then
+            _entries=$(printf '%s' "$_cat" | sed 's/},{/}\n{/g')
+            _entry=""
+            if [ "${_kb_name#specter-}" != "$_kb_name" ]; then
+                _sv="${_kb_name#specter-}"; _sv="${_sv%.xml}"
+                _esrc="${_sv%-*}"; _ever="${_sv##*-}"
+                [ -n "$_esrc" ] && [ -n "$_ever" ] && _entry=$(printf '%s\n' "$_entries" | awk -v s="\"source\":\"$_esrc\"" -v v="\"version\":\"$_ever\"" 'index($0,s) && index($0,v) {print; exit}')
+            fi
+            [ -z "$_entry" ] && _entry=$(printf '%s\n' "$_entries" | awk '/"source":/ && /"revoked":false/ && !/"source":"AOSP"/ {print; exit}')
+            case "$_entry" in
+                *'"revoked":true'*)    echo "🟢🔴🔴"; return 0 ;;
+                *'"softbanned":true'*)
+                    verify_xml_against_crl || { echo "🟢🔴🔴"; return 0; }
+                    echo "🟢🟢🔴"; return 0 ;;
+                *'"revoked":false'*)
+                    verify_xml_against_crl || { echo "🟢🔴🔴"; return 0; }
+                    echo "🟢🟢🟢"; return 0 ;;
+            esac
+        fi
+    fi
+
+    # Megatron / Custom / Tricky Addon / fallback: validate local keybox (L1 + L2)
+    check_local_keybox
 }
 
 # --- optional status notification (opt-in: status_notify, default off) -------
@@ -137,7 +233,9 @@ status_notify() {   # $1 = status string (emoji dots, already validated)
         *) _lv="CHANGE KEY" ;;
     esac
     _title="$_s  $_lv"
-    _text="AlwaysStrong · $(date '+%H:%M')"
+    _kb_lbl=$(command -v st_get >/dev/null 2>&1 && st_get keybox_name 2>/dev/null)
+    _kb_lbl="${_kb_lbl%.xml}"
+    [ -n "$_kb_lbl" ] && _text="AlwaysStrong · $_kb_lbl · $(date '+%H:%M')" || _text="AlwaysStrong · $(date '+%H:%M')"
     # fixed tag "as_status" => each post replaces the previous one
     su 2000 -c "cmd notification post -S bigtext -t $(_nq "$_title") as_status $(_nq "$_text")" \
         >/dev/null 2>&1

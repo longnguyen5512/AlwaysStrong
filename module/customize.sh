@@ -137,7 +137,7 @@ install_file "engine.sh" "$MODPATH"
 
 for f in module.prop service.sh post-fs-data.sh action.sh \
          uninstall.sh common_func.sh as_store.sh sepolicy.rule \
-         keybox_fetch.sh build_target_txt.sh status_fetch.sh description.txt \
+         keybox_fetch.sh keybox_validate.sh kbcheck.dex build_target_txt.sh status_fetch.sh description.txt \
          rom_spoof_block.sh conflict_scan.sh sync_patch.sh patch_resolve.sh beta_pif.sh \
          denylist.sh \
          pif_native_fetch.sh prop_unify.sh logcat_cleanup.sh collect_logs.sh \
@@ -147,6 +147,7 @@ for f in module.prop service.sh post-fs-data.sh action.sh \
          $ENGINE_FILES ; do
   install_file "$f" "$MODPATH"
 done
+chmod 644 "$MODPATH/kbcheck.dex" 2>/dev/null
 
 # lite_pif_sync.sh is only used on the Lite line (ENGINE=none), where the user's
 # own standalone PIF provides the fingerprint/spoof flags. The Fork/inject lines
