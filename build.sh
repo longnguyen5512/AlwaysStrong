@@ -550,7 +550,7 @@ build_variant() {
   # reset first: a second line must not inherit the first one's settings
   local ZIP_SUFFIX="" PIF_REPO="" PIF_TAG="" PIF_ASSET="" PIF_ASSET_FILTER=""
   local PIF_FILES="" PIF_REQUIRED="" PIF_PATCH_PATHS=""
-  local PATCH_AUTOPIF4_WGET=0 PIF_ANTITAMPER=0
+  local PATCH_AUTOPIF4_WGET=0 PIF_ANTITAMPER=0 PIF_PROTECT_MODULE_PROP=0
   # PIF_CI_URL -> a token-free nightly.link URL to a specific CI artifact, used
   # when upstream ships the build we want only as an Actions artifact, not a
   # release (osm0sis PlayIntegrityFork past v18). It pins one run, so the local
@@ -856,7 +856,10 @@ for f in $PIF_PATCH_PATHS; do
     else
         SED_I=(sed -i '')
     fi
-    "${SED_I[@]}" 's|/data/adb/modules/playintegrityfix|/data/adb/modules/tricky_store|g' "$f"
+    "${SED_I[@]}" \
+        -e 's|/data/adb/modules/playintegrityfork|/data/adb/modules/tricky_store|g' \
+        -e 's|/data/adb/modules/playintegrityfix|/data/adb/modules/tricky_store|g' \
+        "$f"
 done
 
 # Bound autopif4's wget calls so a hung IPv6 connect doesn't stall the whole
@@ -891,12 +894,16 @@ fi
 #     prefix, padding the freed bytes with extra '/' (collapsed by the kernel)
 #     or NUL (truncates the C string at the right spot). The trailing filename
 #     ("/classes.dex", "/pif.json", …) is left untouched.
-#       "/data/adb/modules/playintegrityfix/" (35B) -> ".../tricky_store/////" (35B)
+#       "/data/adb/modules/playintegrityfix/"  (35B) -> ".../tricky_store/////"  (35B)
 #       "/data/adb/modules/playintegrityfix\0" (35B) -> ".../tricky_store\0\0\0\0\0" (35B)
+#       "/data/adb/modules/playintegrityfork/"  (36B) -> ".../tricky_store//////"  (36B)
+#       "/data/adb/modules/playintegrityfork\0" (36B) -> ".../tricky_store\0\0\0\0\0\0" (36B)
 bold "==> Binary-patching PIF zygisk path -> /data/adb/modules/tricky_store"
 if command -v perl >/dev/null 2>&1; then
     SO_PATCH() {
         perl -0777 -pi -e '
+            s{/data/adb/modules/playintegrityfork/}{/data/adb/modules/tricky_store//////}g;
+            s{/data/adb/modules/playintegrityfork\x00}{/data/adb/modules/tricky_store\x00\x00\x00\x00\x00\x00}g;
             s{/data/adb/modules/playintegrityfix/}{/data/adb/modules/tricky_store/////}g;
             s{/data/adb/modules/playintegrityfix\x00}{/data/adb/modules/tricky_store\x00\x00\x00\x00\x00}g;
         ' "$1"
@@ -907,6 +914,8 @@ elif command -v python3 >/dev/null 2>&1; then
 import sys
 p=sys.argv[1]
 d=open(p,'rb').read()
+d=d.replace(b'/data/adb/modules/playintegrityfork/', b'/data/adb/modules/tricky_store//////')
+d=d.replace(b'/data/adb/modules/playintegrityfork\x00', b'/data/adb/modules/tricky_store\x00\x00\x00\x00\x00\x00')
 d=d.replace(b'/data/adb/modules/playintegrityfix/', b'/data/adb/modules/tricky_store/////')
 d=d.replace(b'/data/adb/modules/playintegrityfix\x00', b'/data/adb/modules/tricky_store\x00\x00\x00\x00\x00')
 open(p,'wb').write(d)
@@ -937,10 +946,34 @@ PY
     fi
 }
 
+# KOWX712 PlayIntegrityFix (inject_s >= commit 84bd4633) dynamically rewrites
+# <moduleDir>/module.prop via pif::ModuleProp. Repoint the 13-byte "/module.prop\0"
+# suffix to "/.module.pif\0" (both .rodata literals on ARM/ARM64 and LLVM-inlined
+# 8B+4B SSO immediates `movabs "/module."` + `movl "prop"` on x86_64) so
+# AlwaysStrong's module.prop stays intact while ModuleProp writes to .module.pif.
+SO_PROTECT_MODULE_PROP() {
+    if command -v perl >/dev/null 2>&1; then
+        perl -0777 -pi -e '
+            s{/module\.prop\x00}{/.module.pif\x00}g;
+            s{([\x48-\x4f][\xb8-\xbf])/module\.(.{1,24}?)prop}{${1}/.module${2}.pif}gs;
+        ' "$1"
+    else
+        python3 - "$1" <<'PY'
+import re, sys
+p = sys.argv[1]
+d = open(p, 'rb').read()
+d = d.replace(b'/module.prop\x00', b'/.module.pif\x00')
+d = re.sub(rb'([\x48-\x4f][\xb8-\xbf])/module\.(.{1,24}?)prop', rb'\1/.module\2.pif', d, flags=re.DOTALL)
+open(p, 'wb').write(d)
+PY
+    fi
+}
+
 for so in "$STAGE/zygisk"/*.so; do
     [[ -f "$so" ]] || continue
     SO_PATCH "$so"
     [[ "$PIF_ANTITAMPER" == "1" ]] && SO_UNTAMPER "$so"
+    [[ "$PIF_PROTECT_MODULE_PROP" == "1" ]] && SO_PROTECT_MODULE_PROP "$so"
     new_refs=$(grep -ac "modules/tricky_store" "$so" 2>/dev/null) || new_refs=0
     green "    $(basename "$so"): tricky_store path refs=$new_refs"
 done
@@ -957,6 +990,33 @@ if [[ "$PIF_ANTITAMPER" == "1" ]]; then
         fi
         grep -aqF '/data/adb/modules/tricky_store/////zygisk' "$so" \
             || die "$(basename "$so"): no bypassed access() path found. Upstream changed the check — re-read verifyModule() and update SO_UNTAMPER before shipping, or the module reports itself tampered on device."
+        green "    $(basename "$so"): ok"
+    done
+fi
+
+if [[ "$PIF_PROTECT_MODULE_PROP" == "1" ]]; then
+    bold "==> Verifying dynamic module.prop rewrite is redirected"
+    for so in "$STAGE/zygisk"/*.so; do
+        [[ -f "$so" ]] || continue
+        if command -v perl >/dev/null 2>&1; then
+            perl -0777 -e '
+                local $/; open my $fh, "<:raw", $ARGV[0] or die $!;
+                my $d = <$fh>;
+                die "raw" if $d =~ m{/module\.prop\x00} || $d =~ m{[\x48-\x4f][\xb8-\xbf]/module\..{1,24}?prop}s;
+                die "missing" unless $d =~ m{/\.module\.pif} || $d =~ m{[\x48-\x4f][\xb8-\xbf]/\.module.{1,24}?\.pif}s;
+            ' "$so" 2>/dev/null \
+                || die "$(basename "$so"): dynamic module.prop redirect missing or incomplete. Upstream changed pif::ModuleProp — update SO_PROTECT_MODULE_PROP before shipping."
+        else
+            python3 - "$so" <<'PY' \
+                || die "$(basename "$so"): dynamic module.prop redirect missing or incomplete. Upstream changed pif::ModuleProp — update SO_PROTECT_MODULE_PROP before shipping."
+import re, sys
+d = open(sys.argv[1], 'rb').read()
+if b'/module.prop\x00' in d or re.search(rb'[\x48-\x4f][\xb8-\xbf]/module\..{1,24}?prop', d, re.DOTALL):
+    sys.exit(1)
+if b'/.module.pif' not in d and not re.search(rb'[\x48-\x4f][\xb8-\xbf]/\.module.{1,24}?\.pif', d, re.DOTALL):
+    sys.exit(1)
+PY
+        fi
         green "    $(basename "$so"): ok"
     done
 fi
@@ -981,8 +1041,8 @@ for so in "$STAGE/zygisk"/*.so; do
 done
 for f in $PIF_PATCH_PATHS; do
     [[ -f "$STAGE/$f" ]] || continue
-    if grep -qF 'modules/playintegrityfix' "$STAGE/$f"; then
-        die "$f still references modules/playintegrityfix after sed patch — upstream layout changed; fix the path patch in build.sh."
+    if grep -qE 'modules/playintegrityf(ix|ork)' "$STAGE/$f"; then
+        die "$f still references modules/playintegrityfix or modules/playintegrityfork after sed patch — upstream layout changed; fix the path patch in build.sh."
     fi
 done
 green "    ok — PIF reads only /data/adb/modules/tricky_store"
@@ -995,7 +1055,7 @@ for f in "$STAGE"/*.sh "$STAGE"/*.prop "$STAGE/daemon" "$STAGE/module.prop" \
          "$STAGE/target.txt" "$STAGE/description.txt" "$STAGE/sepolicy.rule" \
          "$STAGE/META-INF/com/google/android/update-binary" \
          "$STAGE/META-INF/com/google/android/updater-script"; do
-    [ -f "$f" ] && sed -i 's/\r$//' "$f"
+    [ -f "$f" ] && perl -pi -e 's/\r$//' "$f"
 done
 
 # 7) Ensure executable bits on shell scripts, TEE daemon, native binaries

@@ -1,6 +1,6 @@
 # vendor/ — patched upstream artifacts
 
-## TEESimulator-RS-v6.1.0-319-Release.zip
+## TEESimulator-RS-v6.1.0-321-Release.zip
 
 A patched build of the TEE-Simulator-RS attestation engine that `build.sh` bundles
 by default for the `tee` engine (the stock release is no longer downloaded unless
@@ -75,13 +75,18 @@ Then drop the new zip in `vendor/` (build.sh auto-picks the newest
 
 ### Local Android 17 Keystore2 patch (`teesimulator-rs-android17-keystore2.patch`)
 
-Applied on top of `TEESimulator-RS-v6.1.0-319-Release.zip` (`classes.dex` updated inside the archive):
+Applied on top of `TEESimulator-RS-v6.1.0-321-Release.zip` (`classes.dex` updated inside the archive):
 - `Keystore2Interceptor.kt`: stop rewriting real `keystore2` `EX_SERVICE_SPECIFIC` replies via `normalizeServiceSpecificReply()` in `onPostTransact`, and skip rebuilding `getNumberOfEntries` replies when `softwareCount == 0`.
-- `InterceptorUtils.kt`: align `synthesizeSseMessage(7)` with Android 17 `keystore2`'s Rust error format (`Error::Rc(r#KEY_NOT_FOUND)`) and map `6` to `Error::Rc(r#PERMISSION_DENIED)`.
+- `InterceptorUtils.kt`: align `synthesizeSseMessage(7)` with Android 17 `keystore2`'s Rust error format (`Error::Rc(r#KEY_NOT_FOUND)`) and map `4`/`6` to `Error::Rc(r#PERMISSION_DENIED)`.
 
 ### StrongBox keybox guard (`teesimulator-rs-strongbox-keybox-guard.patch`)
 
-Applied on top of `TEESimulator-RS-v6.1.0-319-Release.zip` (`classes.dex` updated inside the archive):
-- `KeyMintSecurityLevelInterceptor.kt`: on `securityLevel == 2` (`STRONGBOX`), if the active keybox for `callingUid` contains no X.509 certificate whose Subject DN contains `STRONGBOX`, return `HARDWARE_TYPE_UNAVAILABLE` (`-68`) so StrongBox callers fall back cleanly instead of serving a TEE/RKP-only chain under `SecurityLevel.STRONGBOX`.
+Applied on top of `TEESimulator-RS-v6.1.0-321-Release.zip` (`classes.dex` updated inside the archive):
+- `KeyMintSecurityLevelInterceptor.kt` + `KeyboxManager.kt`: on `securityLevel == STRONGBOX`, if `callingUid` is not skipped and the active keybox contains no X.509 certificate whose Subject DN contains `STRONGBOX`, return `KEYMINT_HARDWARE_TYPE_UNAVAILABLE` (`-68`) so StrongBox callers fall back cleanly instead of serving a TEE/RKP-only chain under `SecurityLevel.STRONGBOX`.
+
+### Additional cherry-picked PRs (#80, #81)
+
+- **PR #80** (`teesimulator-rs-osversion-rom.patch`): derive `osVersion` from `Build.VERSION.RELEASE` (`romOsVersion()`) before `CachedAttestationData?.osVersion`, preventing frozen vendor TEE values (e.g. Pixel 5 shipping/A14 or Samsung) from conflicting with Android 17 / spoofed fingerprints.
+- **PR #81** (`teesimulator-rs-strongbox-concurrency.patch`): raise `STRONGBOX_MAX_CONCURRENT_OPS` from `4` to `32`.
 
 **Not flash-tested on a STRONG-capable device.** Build + source review only.
