@@ -84,26 +84,48 @@ fi
 
 # --- Late properties (after boot_completed) — required for some OEMs ---
 {
-until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 1; done
+until [ "$(getprop sys.boot_completed)" = "1" ]; do sleep 0.5; done
 
-# Verified-boot / bootloader-lock fingerprint
-resetprop_if_diff ro.secureboot.lockstate locked
-resetprop_if_diff ro.boot.flash.locked 1
-resetprop_if_diff ro.boot.realme.lockstate 1
-resetprop_if_diff ro.boot.vbmeta.device_state locked
-resetprop_if_diff vendor.boot.verifiedbootstate green
-resetprop_if_diff ro.boot.verifiedbootstate green
-resetprop_if_diff ro.boot.veritymode enforcing
-resetprop_if_diff vendor.boot.veritymode enforcing
-resetprop_if_diff vendor.boot.vbmeta.device_state locked
-resetprop_if_diff sys.oem_unlock_allowed 0
-resetprop_if_diff ro.boot.warranty_bit 0
-resetprop_if_diff ro.warranty_bit 0
-resetprop_if_diff ro.secure 1
-resetprop_if_diff ro.debuggable 0
-resetprop_if_diff ro.adb.secure 1
-resetprop_if_diff service.adb.root 0
-resetprop_if_diff ro.boot.vbmeta.invalidate_on_error yes
+# Verified-boot / bootloader-lock fingerprint (single-pass resetprop batch)
+resetprop 2>/dev/null | awk '
+BEGIN {
+    ex["ro.secureboot.lockstate"]="locked"
+    ex["ro.boot.flash.locked"]="1"
+    ex["ro.boot.realme.lockstate"]="1"
+    ex["ro.boot.vbmeta.device_state"]="locked"
+    ex["vendor.boot.verifiedbootstate"]="green"
+    ex["ro.boot.verifiedbootstate"]="green"
+    ex["ro.boot.veritymode"]="enforcing"
+    ex["vendor.boot.veritymode"]="enforcing"
+    ex["vendor.boot.vbmeta.device_state"]="locked"
+    ex["sys.oem_unlock_allowed"]="0"
+    ex["ro.boot.warranty_bit"]="0"
+    ex["ro.warranty_bit"]="0"
+    ex["ro.secure"]="1"
+    ex["ro.debuggable"]="0"
+    ex["ro.adb.secure"]="1"
+    ex["service.adb.root"]="0"
+    ex["ro.boot.vbmeta.invalidate_on_error"]="yes"
+}
+/^\[.*\]: \[.*\]$/ {
+    i = index($0, "]: [")
+    if (i > 1) {
+        k = substr($0, 2, i - 2)
+        v = substr($0, i + 4, length($0) - i - 4)
+        cur[k] = v
+        has[k] = 1
+    }
+}
+END {
+    for (k in ex) {
+        if (has[k] && cur[k] != "" && cur[k] != ex[k]) {
+            print k "|" ex[k]
+        }
+    }
+}
+' | while IFS='|' read -r _p _v; do
+    [ -n "$_p" ] && $RESETPROP "$_p" "$_v" 2>/dev/null
+done
 
 # --- LineageOS prop scrub (hide derivative-ROM markers from PI checks) ---
 # Low-risk cosmetic strips (vendor name prefix, Aperture camera package list)
@@ -154,19 +176,21 @@ case "$_src" in *[Ee]vokerr*) ;; *)
   log -t "AlwaysStrong" "unofficial build detected"
 ;; esac
 
-# --- Conflict re-scan on every boot ---
+# --- Conflict re-scan on every boot (backgrounded so boot isn't stalled) ---
 # A user can install a conflicting module AFTER they've installed AlwaysStrong
 # (the install-time scan in customize.sh only fires once). Re-run the same
 # disable-known-conflicts pass at every boot so a fresh install of e.g.
 # playintegrityfix doesn't silently break our hooks.
 if [ -x "$MODDIR/conflict_scan.sh" ]; then
-    MODPATH="$MODDIR" sh "$MODDIR/conflict_scan.sh" >/dev/null 2>&1
-    n=$?
-    [ "$n" -gt 0 ] && log -t "AlwaysStrong" "disabled $n conflicting module(s) at boot"
+    {
+        MODPATH="$MODDIR" sh "$MODDIR/conflict_scan.sh" >/dev/null 2>&1
+        n=$?
+        [ "$n" -gt 0 ] && log -t "AlwaysStrong" "disabled $n conflicting module(s) at boot"
+    } &
 fi
 
 # --- Wait for boot, then start TEE simulator ---
-while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done
+while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 0.5; done
 
 # Kill stale TEE / aswatcher processes from a previous service run. Two engines
 # do NOT belong in this sweep because their live daemon was already started early
@@ -205,18 +229,15 @@ case "$(uname -m)" in
 esac
 AS_BIN="$MODDIR/bin/$AS_ABI/aswatcher"
 if [ -x "$AS_BIN" ]; then
-    {
-        sleep 5
-        "$AS_BIN" &
-        log -t "AlwaysStrong" "aswatcher launched ($AS_ABI)"
-    } &
+    "$AS_BIN" &
+    log -t "AlwaysStrong" "aswatcher launched ($AS_ABI)"
 fi
 
 # --- Anti-detection hardening (each opt-out via a no_* flag) --------------
 # Runs after the TEE/aswatcher daemons are up. All three degrade quietly if
 # their prerequisites are missing (no pif yet, SELinux blocks /proc writes).
 {
-    sleep 8   # let supervisor/daemon/aswatcher come up first
+    sleep 0.5   # let supervisor/daemon/aswatcher come up first
 
     # NOTE: prop_unify.sh (global resetprop of ro.product.*) ships but is
     # deliberately never invoked, on either engine. Both spoof Build/ro.product.*
@@ -239,7 +260,7 @@ fi
 #   3. sha256 of the vbmeta partition -> deterministic from THIS device, so it is
 #      stable every boot; computed once, then cached.
 {
-sleep 60
+sleep 1
 _valid_hash() {   # 64 hex chars, not all zero
     case "$1" in ''|*[!0-9a-fA-F]*) return 1 ;; esac
     [ "${#1}" -eq 64 ] || return 1
@@ -257,6 +278,7 @@ if ! _valid_hash "$_cur"; then
             [ -e "$p" ] && VBMETA_BLK="$p" && break
         done
         if [ -n "$VBMETA_BLK" ]; then
+            sleep 10
             _calc=$(dd if="$VBMETA_BLK" bs=4096 count=16 2>/dev/null | sha256sum 2>/dev/null | cut -d' ' -f1 | tr -d ' \t\r\n')
             _valid_hash "$_calc" && _bh="$_calc"
         fi
@@ -275,7 +297,7 @@ fi
 
 # --- Housekeeping in background ---
 {
-    sleep 3
+    sleep 1
     # Hide TWRP-style recovery folders on /sdcard if empty
     for rdir in TWRP Fox OrangeFox PBRP PitchBlack Recovery; do
         target="/sdcard/$rdir"
@@ -329,11 +351,11 @@ if [ ! -f "$MODDIR/.bootstrapped" ]; then
     # before the network is ready, and the hourly loop later refreshes to a
     # freshly fetched fingerprint. (Lite's standalone-PIF timing is handled by
     # the separate every-boot re-sync below, so no extra wait is needed here.)
-    sleep 5
+    sleep 2
     j=0
-    until ping -c1 -W2 1.1.1.1 >/dev/null 2>&1; do
-        j=$((j+1)); [ $j -gt 6 ] && break
-        sleep 2
+    until ping -c1 -W1 1.1.1.1 >/dev/null 2>&1; do
+        j=$((j+1)); [ $j -gt 5 ] && break
+        sleep 1
     done
     log -t "AlwaysStrong-boot" "first boot: auto-pressing Action"
 

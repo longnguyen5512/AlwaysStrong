@@ -30,36 +30,71 @@ command -v st_del >/dev/null 2>&1 && { st_del refresh; st_del ts_loop; st_del te
 # pins ro.build.version.security_patch to match the spoofed fingerprint.
 [ -f "$MODPATH/sync_patch.sh" ] && sh "$MODPATH/sync_patch.sh" boot 2>/dev/null
 
-# --- Bootloader / verified boot props (required for STRONG, harmless if already correct) ---
-
-# Samsung
-resetprop_if_diff ro.boot.warranty_bit 0
-resetprop_if_diff ro.vendor.boot.warranty_bit 0
-resetprop_if_diff ro.vendor.warranty_bit 0
-resetprop_if_diff ro.warranty_bit 0
-resetprop_if_diff ro.boot.fmp_config 1
-resetprop_if_diff ro.boot.dp_fw_check 1
-
-# Realme
-resetprop_if_diff ro.boot.realmebootstate green
-
-# OnePlus
-resetprop_if_diff ro.is_ever_orange 0
-
-# Encryption state
-resetprop_if_diff ro.crypto.state encrypted
-
-# VBMeta integrity chain (helps some devices reach DEVICE verdict)
-resetprop_if_diff ro.boot.vbmeta.hash_alg sha256
-resetprop_if_diff ro.boot.vbmeta.avb_version 1.0
-resetprop_if_diff ro.boot.vbmeta.invalidate_on_error yes
+# --- Bootloader / verified boot props + build tags/type (single-pass dump) ---
+VBMETA_SIZE=""
 for p in /dev/block/by-name/vbmeta /dev/block/by-name/vbmeta_a /dev/block/bootdevice/by-name/vbmeta; do
-    [ -e "$p" ] && VBMETA_BLK="$p" && break
+    if [ -e "$p" ]; then
+        VBMETA_SIZE=$(blockdev --getsize64 "$p" 2>/dev/null)
+        break
+    fi
 done
-if [ -n "$VBMETA_BLK" ]; then
-    VBMETA_SIZE=$(blockdev --getsize64 "$VBMETA_BLK" 2>/dev/null)
-    [ -n "$VBMETA_SIZE" ] && resetprop_if_diff ro.boot.vbmeta.size "$VBMETA_SIZE"
-fi
+
+_SKIPDEL=0
+$SKIPDELPROP && _SKIPDEL=1
+
+resetprop 2>/dev/null | awk -v vbmeta_sz="$VBMETA_SIZE" -v skipdel="$_SKIPDEL" '
+BEGIN {
+    ex["ro.boot.warranty_bit"]="0"
+    ex["ro.vendor.boot.warranty_bit"]="0"
+    ex["ro.vendor.warranty_bit"]="0"
+    ex["ro.warranty_bit"]="0"
+    ex["ro.boot.fmp_config"]="1"
+    ex["ro.boot.dp_fw_check"]="1"
+    ex["ro.boot.realmebootstate"]="green"
+    ex["ro.is_ever_orange"]="0"
+    ex["ro.crypto.state"]="encrypted"
+    ex["ro.boot.vbmeta.hash_alg"]="sha256"
+    ex["ro.boot.vbmeta.avb_version"]="1.0"
+    ex["ro.boot.vbmeta.invalidate_on_error"]="yes"
+    if (vbmeta_sz != "") ex["ro.boot.vbmeta.size"]=vbmeta_sz
+    ex["ro.adb.secure"]="1"
+    ex["ro.boot.veritymode.managed"]="yes"
+    ex["ro.debuggable"]="0"
+    ex["ro.force.debuggable"]="0"
+    ex["ro.secure"]="1"
+
+    del_map["ro.boot.verifiedbooterror"]=1
+    del_map["ro.boot.verifyerrorpart"]=1
+}
+/^\[.*\]: \[.*\]$/ {
+    i = index($0, "]: [")
+    if (i > 1) {
+        k = substr($0, 2, i - 2)
+        v = substr($0, i + 4, length($0) - i - 4)
+        cur[k] = v
+        has[k] = 1
+        if (k ~ /^ro\.(.*\.)?build\.tags$/ && v != "" && v != "release-keys") print "set|" k "|release-keys"
+        if (k ~ /^ro\.(.*\.)?build\.type$/ && v != "" && v != "user") print "set|" k "|user"
+    }
+}
+END {
+    for (k in ex) {
+        if (has[k] && cur[k] != "" && cur[k] != ex[k]) {
+            print "set|" k "|" ex[k]
+        }
+    }
+    if (!skipdel) {
+        for (k in del_map) {
+            if (has[k] && cur[k] != "") print "del|" k "|"
+        }
+    }
+}
+' | while IFS='|' read -r _op _p _v; do
+    case "$_op" in
+        set) $RESETPROP "$_p" "$_v" 2>/dev/null ;;
+        del) resetprop --delete "$_p" 2>/dev/null ;;
+    esac
+done
 
 # Pin ro.boot.vbmeta.public_key_digest before zygote forks so Build.VBMETA_PUBLIC_KEY_DIGEST
 # matches the value TEESimulator-RS sets from boot_key.bin after boot_completed.
@@ -76,24 +111,6 @@ if [ -z "$(resetprop ro.boot.vbmeta.public_key_digest 2>/dev/null)" ] && [ -s /d
             ;;
     esac
 fi
-
-# Build tags / type — all variants (system, vendor, product, system_ext, etc.)
-for PROP in $(resetprop | grep -oE 'ro.*.build.tags'); do
-    resetprop_if_diff $PROP release-keys
-done
-for PROP in $(resetprop | grep -oE 'ro.*.build.type'); do
-    resetprop_if_diff $PROP user
-done
-
-resetprop_if_diff ro.adb.secure 1
-if ! $SKIPDELPROP; then
-    delprop_if_exist ro.boot.verifiedbooterror
-    delprop_if_exist ro.boot.verifyerrorpart
-fi
-resetprop_if_diff ro.boot.veritymode.managed yes
-resetprop_if_diff ro.debuggable 0
-resetprop_if_diff ro.force.debuggable 0
-resetprop_if_diff ro.secure 1
 
 # Strip custom-ROM build leaks (LineageOS, crDroid, etc.). These props are a
 # tell to PI, BUT they are also what Settings → About phone reads to show the
